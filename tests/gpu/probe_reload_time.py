@@ -7,7 +7,7 @@ execute, commit) and ``core.plan`` logs the seconds of each graph bucket. Neithe
 way the skill has checks made (「在引擎里做检查」): in a copy of the workspace, marked ``# PROBE``.
 
     python tests/gpu/probe_reload_time.py --run <run directory> [--source <workspace>]
-        [--inject engine/kernels/deepinfer/unit.py] [--touch engine/kernels/deepinfer/mega.py]
+        [--inject engine/kernels/reference/unit.py] [--touch engine/kernels/reference/ops.py]
         [--repeat 2] [--threshold 0.05] [--py-spy]
 
 What it does to the engine of ``--run``, which has to be empty (no requests):
@@ -307,10 +307,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--run", type=Path, default=Path("run/rsinfer"), help="the engine's run directory")
     ap.add_argument("--source", type=Path, default=REPO, help="the workspace the engine serves (restored at the end)")
-    ap.add_argument("--inject", default="engine/kernels/deepinfer/unit.py",
+    ap.add_argument("--inject", default="engine/kernels/reference/unit.py",
                     help="module that sets the hook: one the reloading thread imports again in the reload")
-    ap.add_argument("--touch", default="engine/kernels/deepinfer/mega.py",
-                    help="module a comment is appended to for each measured reload")
+    ap.add_argument("--touch", default="engine/kernels/reference/ops.py",
+                    help="module a comment is appended to for each measured reload (the defaults reload a kernel unit "
+                         "every engine has, and core.plan with it; on the DS engine: engine/kernels/deepinfer/unit.py "
+                         "and engine/kernels/deepinfer/mega.py)")
     ap.add_argument("--repeat", type=int, default=2, help="measured reloads")
     ap.add_argument("--threshold", type=float, default=0.05, help="seconds a call takes to be written down")
     ap.add_argument("--least", type=float, default=0.5, help="seconds a call takes to be in the printed tree")

@@ -1,7 +1,8 @@
 # 重载 `kernels.deepinfer` 的 60 秒花在哪：现有记录、候选和 GPU 上的测量计划（2026-12-04）
 
 - 记录人：Claude（Claude Code），应 mohan 的要求。
-- 状态：**计划**。GPU 上还没有跑；探针工具在 CPU 引擎上跑通了。没有改引擎的任何代码。
+- 状态：**搁置**（2026-12-04 当天更新）。mohan 手上只有一张 5090，不去复现 4×SM100 上的那个数；改成在单卡上找一次 apply 的瓶颈，结果在 [apply-time-breakdown.md](apply-time-breakdown.md)。下面的候选和多卡步骤留着，等有 SM100 时用。探针的默认参数已经改成每个引擎都有的 `kernels.reference`，在 DS 引擎上跑要显式给 `--inject engine/kernels/deepinfer/unit.py --touch engine/kernels/deepinfer/mega.py`。
+- GPU 上还没有跑；探针工具在 CPU 引擎上跑通了。没有改引擎的任何代码。
 - 起因：想把热更新从"秒级"再往下压，先要知道一次重载里除了重录 CUDA graph 还有什么。4×SM100 上重载 `kernels.deepinfer` 记到过 58–74 秒，其中录图只有约 3 秒，剩下的约 55 秒没有人拆过。
 
 ## 现在能说的
@@ -47,8 +48,8 @@
 
 照 skill「在引擎里做检查」的做法：探针写在工作区的一份拷贝里（带 `# PROBE`），不进仓库的单元。对一个空引擎依次做：
 
-1. `install`：apply 拷贝。拷贝里 `--inject` 的模块（默认 `engine/kernels/deepinfer/unit.py`）末尾多一段，import 时在重载线程上装 `sys.setprofile` 钩子：给这个线程的每个 Python 调用和 C 调用计时，用时不小于 `--threshold`（默认 0.05 秒）的写进进程目录下的 `reload_probe.trace`，带深度和调用处的行号。
-2. `reload-N`（默认 2 次）：给 `--touch`（默认 `engine/kernels/deepinfer/mega.py`，和 11-16 那两次一样）加一行注释，apply。这几次是被测的：旧单元卸载之前钩子就在了。
+1. `install`：apply 拷贝。拷贝里 `--inject` 的模块（这里用 `engine/kernels/deepinfer/unit.py`）末尾多一段，import 时在重载线程上装 `sys.setprofile` 钩子：给这个线程的每个 Python 调用和 C 调用计时，用时不小于 `--threshold`（默认 0.05 秒）的写进进程目录下的 `reload_probe.trace`，带深度和调用处的行号。
+2. `reload-N`（默认 2 次）：给 `--touch`（这里用 `engine/kernels/deepinfer/mega.py`，和 11-16 那两次一样）加一行注释，apply。这几次是被测的：旧单元卸载之前钩子就在了。
 3. `uninstall`：apply 去掉钩子的拷贝。
 4. `restore`：apply 仓库本身，身份回到探针之前的值。这一次没有钩子，它的 `timings_s` 是不带探针开销的对照。
 
@@ -103,7 +104,8 @@
 2. **带探针**：
 
    ```sh
-   python tests/gpu/probe_reload_time.py --run run/rsinfer --repeat 2
+   python tests/gpu/probe_reload_time.py --run run/rsinfer --repeat 2 \
+       --inject engine/kernels/deepinfer/unit.py --touch engine/kernels/deepinfer/mega.py
    ```
 
    用引擎的那个 Python 跑。四个 worker 各出一份分解；先看 `on_execute` 之下自身用时最大的几项对上了哪个候选，再看四个 rank 之间差多少（H7）。
