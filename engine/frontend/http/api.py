@@ -407,6 +407,14 @@ def create_app(manager: FrontendManager) -> FastAPI:
             raise HTTPException(503, manager.failure)
         return {"status": "ok"}
 
+    @app.get("/ready")
+    async def ready() -> dict[str, str]:
+        if manager.failure:
+            raise HTTPException(503, manager.failure)
+        if manager.closed():
+            raise HTTPException(503, "engine is draining or changing", headers={"Retry-After": str(RETRY_AFTER_S)})
+        return {"status": "ready"}
+
     @app.get("/v1/models")
     async def models() -> dict[str, Any]:
         return {"object": "list", "data": [{"id": manager.model, "object": "model",
@@ -487,6 +495,9 @@ class Gate:
         # request either is counted here or finds the gate closed. ``abort()`` opens it again.
         self.manager.gate = mode
         if mode == "refuse" and (n := self.manager.open_requests()):
+            # Reopen immediately on refuse so live traffic suffers zero spurious 503s while
+            # the coordinator gathers drain replies and issues Abort.
+            self.manager.gate = None
             raise RuntimeError(f"the frontend has {n} open request(s). {HINT}")
 
     def drained(self) -> bool:

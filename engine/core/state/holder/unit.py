@@ -40,12 +40,13 @@ class Holder:
     """``state.holder@1``."""
 
     def __init__(self, device_bytes: int, *, cpu: bool, mem_fraction: float, state_ratio: float,
-                 max_slots: int, cpu_bytes: int, asleep: bool = False) -> None:
-        if not 0 < mem_fraction <= 1 or state_ratio < 0 or max_slots < 0:
-            raise ValueError("holder.mem_fraction must be in (0, 1], state_ratio and max_slots >= 0")
+                 max_slots: int, cpu_bytes: int, asleep: bool = False, max_bytes: int = 0) -> None:
+        if not 0 < mem_fraction <= 1 or state_ratio < 0 or max_slots < 0 or max_bytes < 0:
+            raise ValueError("holder.mem_fraction must be in (0, 1], state_ratio, max_slots and max_bytes >= 0")
         self.device_bytes, self.cpu = device_bytes, cpu
         self.mem_fraction, self.state_ratio, self.max_slots, self.cpu_bytes = mem_fraction, state_ratio, max_slots, cpu_bytes
         self.asleep = asleep
+        self.max_bytes = max_bytes
         self.sizes: dict[str, int] = {}
 
     def size(self, states: Sequence[StateDecl], weights_bytes: int) -> Mapping[str, int]:
@@ -61,6 +62,8 @@ class Holder:
         slot_kinds = [k for k, ds in kinds.items() if ds[0].lifetime == "slot"]
         paged_kinds = [k for k in kinds if k not in slot_kinds]
         budget = self.cpu_bytes if self.cpu else int(self.device_bytes * self.mem_fraction) - weights_bytes
+        if self.max_bytes > 0:
+            budget = min(budget, self.max_bytes)
         budget -= sum(per_item.values())  # the padding item of every kind
         slot_bytes = sum(per_item[k] for k in slot_kinds)
         page_bytes = sum(per_item[k] for k in paged_kinds)
@@ -86,8 +89,15 @@ class Holder:
 class Unit:
     def __init__(self, ctx: Any, config: Any) -> None:
         device = ctx.platform.devices()[0]
-        ctx.provide("state.holder@1", Holder(device.total_bytes, cpu="cpu" in device.capabilities,
+        is_cpu = "cpu" in device.capabilities
+        device_bytes = device.total_bytes
+        if not is_cpu and config["holder.use_free_memory"]:
+            torch_mod = sys.modules.get("torch")
+            if torch_mod is not None and torch_mod.cuda.is_available():
+                free_bytes, _ = torch_mod.cuda.mem_get_info()
+                device_bytes = min(device_bytes, int(free_bytes))
+        ctx.provide("state.holder@1", Holder(device_bytes, cpu=is_cpu,
                                              mem_fraction=config["holder.mem_fraction"],
                                              state_ratio=config["holder.state_ratio"],
                                              max_slots=config["holder.max_slots"], cpu_bytes=config["holder.cpu_bytes"],
-                                             asleep=config["holder.sleep"]))
+                                             asleep=config["holder.sleep"], max_bytes=config["holder.max_bytes"]))

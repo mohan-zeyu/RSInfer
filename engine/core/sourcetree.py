@@ -5,6 +5,7 @@ from files without importing anything. A library shared by ``core.manifest`` and
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 
 from core.common.ids import UnitId
@@ -42,11 +43,33 @@ class Tree:
         return sorted(u for u, s in self.units.items() if role in s.manifest.unit.process)
 
 
+def _find_manifests(root: Path) -> list[Path]:
+    found: list[Path] = []
+
+    def walk(directory: str) -> None:
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or name == "__pycache__":
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                walk(entry.path)
+            elif name == MANIFEST_FILE and entry.is_file(follow_symlinks=False):
+                found.append(Path(entry.path))
+
+    walk(str(root))
+    return found
+
+
 def read_tree(root: Path) -> Tree:
     """Manifests and modules of a code root (the ``engine/`` directory of a snapshot)."""
     errors: list[Diagnostic] = []
     units: dict[UnitId, UnitSource] = {}
-    for path in sorted(root.rglob(MANIFEST_FILE)):
+    dir_to_unit: dict[str, UnitSource] = {}
+    for path in _find_manifests(root):
         r = load_manifest(path)
         if isinstance(r, Failed):
             errors += r.diagnostics
@@ -56,16 +79,26 @@ def read_tree(root: Path) -> Tree:
             errors.append(diag("core.manifest", "manifest", f"declared again in {path.parent.relative_to(root)}",
                                subject=m.id, code="manifest.duplicate_unit"))
             continue
-        units[m.id] = UnitSource(m, path.parent)
+        src = UnitSource(m, path.parent)
+        units[m.id] = src
+        dir_to_unit[os.fspath(path.parent)] = src
     modules = scan_root(root)
     owner: dict[str, UnitId] = {}
-    by_depth = sorted(units.values(), key=lambda s: len(s.directory.parts), reverse=True)
+    root_str = os.fspath(root)
     for name, file in modules.items():
-        for s in by_depth:
-            if file.is_relative_to(s.directory):
-                owner[name] = s.manifest.id
-                s.modules.append(name)
+        cur = os.path.dirname(os.fspath(file))
+        while True:
+            src = dir_to_unit.get(cur)
+            if src is not None:
+                owner[name] = src.manifest.id
+                src.modules.append(name)
                 break
+            if cur == root_str:
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
     return Tree(root, units, modules, owner, errors)
 
 

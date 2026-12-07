@@ -225,6 +225,7 @@ async def _main(args: argparse.Namespace) -> int:
                 elif args.command == "apply" and args.force:
                     busy = {"when_busy": "force"}
                 change = await client.change(args.source, config=config, topology=topology,
+                                             base=Identity(args.base) if args.base else None,
                                              submitter=args.submitter, intent=args.intent, **busy)
                 if isinstance(change, Failed):
                     return _print(change)
@@ -251,6 +252,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--source", type=Path, help="workspace whose engine/ tree to apply")
         p.add_argument("--config", help="config values as JSON")
         p.add_argument("--topology", help="topology as a JSON file")
+        p.add_argument("--base", default="", help="expected current Identity (CAS guard against lost updates)")
         p.add_argument("--submitter", default="")
         p.add_argument("--intent", default="")
         if name == "apply":

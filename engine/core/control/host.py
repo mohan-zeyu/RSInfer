@@ -82,12 +82,10 @@ def materialize(blobs: BlobStore, files: dict[str, str], root: Path) -> Path:
             for rel, h in sorted(files.items()):
                 if rel.startswith("/") or ".." in Path(rel).parts:
                     raise ValueError(f"bad snapshot path {rel!r}")
-                data = blobs.get(h)
-                if data is None:
-                    raise FileNotFoundError(f"blob {h} of {rel} is not in the blob store")
                 dest = tmp / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
+                if not blobs.link_to(h, dest):
+                    raise FileNotFoundError(f"blob {h} of {rel} is not in the blob store")
             os.rename(tmp, target)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)

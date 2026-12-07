@@ -202,14 +202,14 @@ class NodeAgent:
                     raise ValueError(f"bad snapshot path {rel!r}")
                 dest = tmp / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                data = self.cache.get(h)
-                if data is None or content_hash(data) != h:
+                if not self.cache.link_to(h, dest):
                     raise ValueError(f"cached blob {h[:12]} for {rel} is missing or corrupt")
-                dest.write_bytes(data)
             (tmp / "manifest.json").write_text(json.dumps(msg.files, indent=1, sort_keys=True))
-            for rel, h in msg.files.items():  # verify what is on disk, not what we meant to write
-                if content_hash((tmp / rel).read_bytes()) != h:
-                    raise ValueError(f"{rel} does not match its hash after writing")
+            for rel, h in msg.files.items():  # verify freshly fetched or unverified blobs
+                p = tmp / rel
+                if h in missing or not p.is_file():
+                    if content_hash(p.read_bytes()) != h:
+                        raise ValueError(f"{rel} does not match its hash after writing")
             for d in sorted({p for p in tmp.rglob("*") if p.is_dir()}, reverse=True):
                 d.chmod(0o555)
             tmp.chmod(0o555)

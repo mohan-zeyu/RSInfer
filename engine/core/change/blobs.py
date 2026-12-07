@@ -43,6 +43,20 @@ class BlobStore:
             os.replace(tmp, path)
         return h
 
+    def link_to(self, h: str, dest: Path) -> bool:
+        """Materialize immutable blob ``h`` at ``dest`` via hardlink (zero extra disk blocks and
+        shared inode for AST/manifest caches), falling back to a byte copy if hardlinking fails."""
+        src = self._path(h)
+        if not src.is_file():
+            return False
+        try:
+            os.link(src, dest)
+            return True
+        except OSError:
+            data = src.read_bytes()
+            dest.write_bytes(data)
+            return True
+
     def age(self, h: str) -> float:
         """Seconds since the blob was last stored."""
         return time.time() - self._path(h).stat().st_mtime
