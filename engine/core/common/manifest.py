@@ -6,6 +6,7 @@ computation never execute anything.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import re
 import tomllib
 from pathlib import Path
@@ -201,8 +202,23 @@ def parse_manifest(text: str, *, source: str = "<string>") -> Result[UnitManifes
     return Ok(m)
 
 
+_MANIFEST_CACHE: OrderedDict[tuple[int, int, int, int], UnitManifest] = OrderedDict()
+_MANIFEST_CACHE_MAX = 2048
+
+
 def load_manifest(path: Path) -> Result[UnitManifest]:
-    return parse_manifest(path.read_text(), source=str(path))
+    st = path.stat()
+    key = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _MANIFEST_CACHE.get(key)
+    if cached is not None:
+        _MANIFEST_CACHE.move_to_end(key)
+        return Ok(cached)
+    res = parse_manifest(path.read_text(), source=str(path))
+    if isinstance(res, Ok):
+        _MANIFEST_CACHE[key] = res.value
+        if len(_MANIFEST_CACHE) > _MANIFEST_CACHE_MAX:
+            _MANIFEST_CACHE.popitem(last=False)
+    return res
 
 
 MANIFEST_FILE = "unit.toml"

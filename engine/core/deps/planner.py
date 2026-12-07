@@ -66,9 +66,11 @@ def plan(w: World) -> Result[ActionPlan]:
         return Ok(ActionPlan(spawn=[_process_plan(d.proc, d.units, w.new_tree, w.new.config)
                                     for d in _desired(w.new_tree, topo).values()], topology=topo))
     changed_paths = sorted(p for p in {*w.base.files, *w.new.files} if w.base.files.get(p) != w.new.files.get(p))
-    # modified or deleted; a new file changes nothing that runs (new units are added, not reloaded)
+    # Check framework membership across ALL changed paths (including newly added .py files under
+    # framework packages, which otherwise escape restart_engine).
+    all_changed_modules = sorted({m for p in changed_paths if (m := module_of(p)) is not None})
     changed_modules = sorted({m for p in changed_paths if p in w.base.files and (m := module_of(p)) is not None})
-    framework = [m for m in changed_modules if w.framework.contains(m)]
+    framework = [m for m in all_changed_modules if w.framework.contains(m)]
     if framework or "engine/framework.toml" in changed_paths:
         changed = framework or ["framework.toml"]
         return Ok(ActionPlan(restart_engine=True, notes=[f"framework modules changed: {changed}"]))
@@ -184,12 +186,19 @@ class _Planner:
     # ------------------------------------------------------------- code
 
     def code_changed(self, uid: UnitId) -> bool:
-        """Its manifest changed, or its code imports (transitively) a changed module: the code its
-        entry imports, and its build step's (``[unit] build``), which may import what the entry
-        does not (the source of what it compiles), and runs again when it changed."""
+        """Its manifest changed, a non-Python asset/source file in its directory changed (e.g.
+        ``.cu``, ``.cuh``, ``.cpp``, ``.patch``, data), or its code imports (transitively) a
+        changed module."""
         new, old = self.w.new_tree.units.get(uid), self.base_tree.units.get(uid)
         if new is None or old is None or new.manifest != old.manifest:
             return True
+        for p in self.changed_paths:
+            if not p.startswith("engine/") or p.endswith(".py") or p.endswith("/unit.toml"):
+                continue
+            rel = p[len("engine/"):]
+            for tree, s in ((self.w.new_tree, new), (self.base_tree, old)):
+                if (tree.root / rel).resolve().is_relative_to(s.directory.resolve()):
+                    return True
         closure = self.new_graph.imports_closure(_roots(new.manifest.unit)) | \
             self.base_graph.imports_closure(_roots(old.manifest.unit))
         return bool(closure & self.changed)

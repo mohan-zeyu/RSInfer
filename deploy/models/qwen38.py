@@ -96,6 +96,12 @@ def checkpoint(args: argparse.Namespace) -> int:
     t = text_config(cfg)
     dtype = {"bf16": torch.bfloat16, "f32": torch.float32}[args.dtype]
     device = "cuda" if torch.cuda.is_available() and args.device == "cuda" else "cpu"
+    if device == "cuda":
+        # Avoid OOM on consumer 8 GB GPUs when random checkpoint weights exceed free VRAM.
+        est_embed = 2 * int(t["vocab_size"]) * int(t["hidden_size"]) * torch.empty((), dtype=dtype).element_size()
+        free_bytes, _ = torch.cuda.mem_get_info()
+        if est_embed * 2 > free_bytes:
+            device = "cpu"
     torch.manual_seed(args.seed)
     hf_cfg = Qwen3_5TextConfig(**{k: v for k, v in t.items() if k not in ("model_type",)})
     with torch.device(device):

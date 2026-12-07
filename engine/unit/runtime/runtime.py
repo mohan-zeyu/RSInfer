@@ -13,6 +13,7 @@ Modelled on Cordis' Fiber and HMR, with deliberate differences:
 
 from __future__ import annotations
 
+import gc
 import importlib
 import importlib.machinery
 import os
@@ -837,6 +838,12 @@ class UnitRuntime:
         ]
         for slot in self._unload_order(fresh):
             self._unload(slot, final=slot.id not in before)
+        # Reclaim cyclic references (e.g. failed candidate tensors) before re-instantiating old
+        # units, especially since worker/frontend raise Python GC thresholds during serving.
+        gc.collect()
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None and getattr(torch_mod, "cuda", None) is not None and torch_mod.cuda.is_initialized():
+            torch_mod.cuda.empty_cache()
         if mods is not None:
             self._restore_modules(mods)
         if paths is not None:

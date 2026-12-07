@@ -168,6 +168,9 @@ class Coordinator:
         if self.tun.blob_prune_batch < 1 or self.tun.blob_prune_interval_s < 0:
             raise ValueError("change.blob_prune_batch must be positive, change.blob_prune_interval_s nonnegative")
         self.recovery_required = False
+        self._restarted_at_epoch: dict[ProcId, int] = {}
+        """Leader epoch at which a proc was last restarted/spawned (prevents Bug #8 idle Pause timeout)."""
+        self._last_leader_epoch: int | None = None
         self.identity: Identity = EMPTY
         self.manifest = IdentityManifest()
         self.state_version = 0
@@ -493,7 +496,17 @@ class Coordinator:
         paused = await self._gather([(pa.proc, self._call(pa.proc, Pause(run.id, None))) for pa in leaders])
         epochs = [p.epoch for p in paused.values() if isinstance(p, Paused) and p.epoch is not None]
         after = max(epochs) if epochs else None
-        await self._gather([(pa.proc, self._call(pa.proc, Pause(run.id, after))) for pa in followers])
+        if after is not None:
+            self._last_leader_epoch = after
+            for proc in [p for p, ep in self._restarted_at_epoch.items() if after > ep]:
+                del self._restarted_at_epoch[proc]
+        await self._gather([
+            (pa.proc, self._call(
+                pa.proc,
+                Pause(run.id, None if (after is not None and pa.proc in self._restarted_at_epoch) else after),
+            ))
+            for pa in followers
+        ])
         run.lap("pause")
 
     async def _execute(self, run: _Run, manifest: IdentityManifest) -> None:
@@ -599,6 +612,8 @@ class Coordinator:
                 self.sup.committed(pa.proc, run.identity, pa.plan_after)
             for proc in [*run.restarted, *run.spawned]:
                 self.sup.committed(proc, run.identity, None)
+                if self._last_leader_epoch is not None:
+                    self._restarted_at_epoch[proc] = self._last_leader_epoch
             errors, resumed = await self._confirm(
                 run, [pa.proc for pa in run.prepared] + run.restarted + run.spawned, resume=True, deadline=deadline)
             for proc, ack in resumed.items():
@@ -648,18 +663,24 @@ class Coordinator:
                 out += r.diagnostics
             else:
                 self.sup.forget(proc)
-        for proc in run.restarted:
-            r = await self.sup.relaunch_previous(proc)
+        for _, procs in groupby(run.restarted, key=lambda p: p.role):
+            group = list(procs)
+            results_re = await asyncio.gather(*(self.sup.relaunch_previous(p) for p in group))
+            for r in results_re:
+                if isinstance(r, Failed):
+                    self.recovery_required = True
+                    out += r.diagnostics
+        for _, procs in groupby(run.stopped, key=lambda p: p.role):
+            group = list(procs)
+            r = await self.sup.restart(group)
             if isinstance(r, Failed):
                 self.recovery_required = True
                 out += r.diagnostics
-        for proc in run.stopped:  # their state is gone; they come back from the spec they had
-            r = await self.sup.restart([proc])
-            if isinstance(r, Failed):
-                self.recovery_required = True
-            out += r.diagnostics if isinstance(r, Failed) else [diag(
-                COMPONENT, "abort", "was stopped by the change; started again", subject=str(proc),
-                code="change.restarted_after_abort", severity="info")]
+            else:
+                for proc in group:
+                    out.append(diag(
+                        COMPONENT, "abort", "was stopped by the change; started again", subject=str(proc),
+                        code="change.restarted_after_abort", severity="info"))
         if run.plan.topology is not None:
             self.sup.topology = run.old_topology
         if self.recovery_required:
